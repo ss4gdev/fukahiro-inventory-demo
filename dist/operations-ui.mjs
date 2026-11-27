@@ -1,5 +1,5 @@
-import { today, offsetDate, products, places } from './domain.mjs';
-import { positions, references, firstStaff, weekOf, lastWeek, monthly, hoursText, savePerson, saveSlot, recordActual, saveWish, closeDay, saveWeek, weekTotals, saveRecipe, baseUnits } from './operations.mjs';
+import { today, validDate, offsetDate, products, places } from './domain.mjs';
+import { positions, references, firstStaff, weekOf, lastWeek, rollingHours, rollingLimit, hoursText, savePerson, saveSlot, recordActual, saveWish, closeDay, saveWeek, weekTotals, saveRecipe, baseUnits } from './operations.mjs';
 
 const freshView = () => ({ shiftWeek:weekOf(today()), costWeek:lastWeek(today()), shiftTab:'schedule', costTab:'report', slotFilter:'open', focus:'', businessDate:today(), site:places[0].site });
 let view = freshView();
@@ -38,10 +38,10 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
       event.preventDefault();
       try {
         const data = Object.fromEntries(new FormData(form));
-        submit(data);
+        const message = submit(data);
         document.querySelector('#dialog').close();
         render();
-        toast('保存しました');
+        toast(message || '保存しました');
       } catch (error) { showFormError(form, error); }
     };
     return form;
@@ -64,22 +64,26 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
       wishes: () => ops.people.map(p => `<div class="op-line"><strong>${e(p.name)}</strong><span>${e(wishText(p.id, referenceDate))}</span></div>`).join(''),
       skills: () => ops.people.map(p => `<div class="op-line"><strong>${e(p.name)}</strong><span>${positions[targetPosition]} <b class="skill-grade">${p[targetPosition]}</b></span></div>`).join(''),
       hours: () => ops.people.map(p => {
-        const m = monthly(ops,p,referenceDate);
-        return `<div class="op-line"><div><strong>${e(p.name)}</strong><small>実働 ${hoursText(m.actual)} · 実働未入力の予定 ${hoursText(m.planned)}</small></div><strong class="${m.remaining < 0 ? 'negative' : ''}">${hoursText(m.remaining)}</strong></div>`;
+        const w = rollingHours(ops,p.id,referenceDate);
+        return `<div class="op-line"><div><strong>${e(p.name)}</strong><small>${shortDate(w.start)}〜${shortDate(w.end)}　実働 ${hoursText(w.actual)} · 予定 ${hoursText(w.planned)}</small></div><strong class="${w.total >= rollingLimit ? 'negative' : ''}">${w.total >= rollingLimit ? '28時間以上・要確認' : '追加可 '+hoursText(w.remaining)}</strong></div>`;
       })
     };
     return weekBar() + `<div class="op-summary"><div><span>今週の空き枠</span><strong>${weeklySlots.filter(s => !s.staff).length}<small> / ${weeklySlots.length} 枠</small></strong></div><div>${manager ? button('newSlot','勤務枠を追加','','primary') : button('wish','勤務希望を入力')}</div></div>` +
       (ops.hidden.includes('open') ? select('focusSlot','参照する勤務枠',weeklySlots.map(s => [s.id,shortDate(s.date)+' '+s.start+' '+positions[s.position]+' '+(person(s.staff)?.name || '空き')]),focus?.id) : '') +
       (focus ? area('選択中の勤務枠', `<div class="op-line"><div><strong>${shortDate(focus.date)}　${focus.start}–${focus.end}</strong><small>${positions[focus.position]}　${e(focus.staff ? person(focus.staff).name : '担当者未定')}</small></div>${manager && focus.actual == null ? button('editSlot','配置を編集',focus.id) : ''}</div>`) : '') +
-      `<div class="op-board">${ops.layout.filter(key => !ops.hidden.includes(key)).map(key => area(titles[key], blocks[key](), key === 'open' ? '' : `<span class="op-note">${key === 'hours' ? referenceDate.slice(0,7).replace('-','年')+'月' : shortDate(referenceDate)}</span>`)).join('')}</div>` +
+      `<div class="op-board">${ops.layout.filter(key => !ops.hidden.includes(key)).map(key => area(titles[key], blocks[key](), key === 'open' ? '' : `<span class="op-note">${shortDate(referenceDate)}</span>`)).join('')}</div>` +
       (manager ? button('layout','表示項目と順番を変更') : '');
   }
   function peoplePage() {
-    return area('スタッフ一覧', ops.people.map(p => `<div class="op-line"><div><strong>${e(p.name)}</strong><small>ホール ${p.hall}　厨房 ${p.kitchen}　月上限 ${hoursText(p.limit)}</small></div>${manager ? button('person','編集',p.id) : ''}</div>`).join(''), manager ? button('person','スタッフ追加','','primary') : '');
+    return area('スタッフ一覧', note('勤務時間は各スタッフとも、連続するどの7日間でも28時間未満です。') + ops.people.map(p => `<div class="op-line"><div><strong>${e(p.name)}</strong><small>ホール ${p.hall}　厨房 ${p.kitchen}</small></div>${manager ? button('person','編集',p.id) : ''}</div>`).join(''), manager ? button('person','スタッフ追加','','primary') : '');
   }
   function attendance() {
     const selectable = weeklySlots.filter(s => s.staff && (manager || s.staff === firstStaff));
-    return weekBar() + area('実働の手入力', selectable.length ? selectable.map(s => `<div class="op-line"><div><strong>${shortDate(s.date)}　${e(person(s.staff).name)}</strong><small>${positions[s.position]}　${s.start}–${s.end}　予定 ${hoursText(s.duration)}</small></div><div><b>${s.actual == null ? '未入力' : hoursText(s.actual)}</b>${s.date <= today() ? button('actual', s.actual == null ? '入力' : '修正',s.id) : ''}</div></div>`).join('') : note('この週には対象の勤務がありません。'));
+    return weekBar() + area('実働の手入力', selectable.length ? selectable.map(s => {
+      const w = rollingHours(ops,s.staff,s.date);
+      const warning = w.total >= rollingLimit ? `<small class="negative">${shortDate(w.start)}〜${shortDate(w.end)}の実働・予定合計 ${hoursText(w.total)}。勤務枠を確認してください。</small>` : '';
+      return `<div class="op-line"><div><strong>${shortDate(s.date)}　${e(person(s.staff).name)}</strong><small>${positions[s.position]}　${s.start}–${s.end}　予定 ${hoursText(s.duration)}</small>${warning}</div><div><b>${s.actual == null ? '未入力' : hoursText(s.actual)}</b>${s.date <= today() ? button('actual', s.actual == null ? '入力' : '修正',s.id) : ''}</div></div>`;
+    }).join('') : note('この週には対象の勤務がありません。'));
   }
   function wishes() {
     const rows = ops.wishes.filter(w => w.date >= week && w.date <= end && (manager || w.staff === firstStaff)).sort((a,b) => a.date.localeCompare(b.date));
@@ -101,18 +105,22 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
       });
     const preview = (event) => {
       const { staff, date, position } = form.elements;
-      if (date.value && (!event || ['position','date'].includes(event.target.name))) {
+      if (validDate(date.value) && (!event || ['position','date'].includes(event.target.name))) {
         const current = staff.value;
         const keys = ops.layout.filter(key => key !== 'open' && !ops.hidden.includes(key));
         staff.innerHTML = option('','担当者未定',current) + ops.people.map(candidate => {
-          const items = { wishes:wishText(candidate.id,date.value), skills:positions[position.value]+' '+candidate[position.value], hours:'残り '+hoursText(monthly(ops,candidate,date.value,slot?.id).remaining) };
+          const items = { wishes:wishText(candidate.id,date.value), skills:positions[position.value]+' '+candidate[position.value], hours:'追加可 '+hoursText(rollingHours(ops,candidate.id,date.value,slot?.id).remaining) };
           return option(candidate.id,[candidate.name,...keys.map(key => items[key])].join(' ／ '),current);
         }).join('');
       }
       const p = person(staff.value);
       const box = form.querySelector('.op-context');
-      box.textContent = !p || !date.value ? '担当者を選ぶと、希望・スキル・追加で組める時間を確認できます。' :
-        '勤務希望 '+ wishText(p.id,date.value) + '　' + positions[position.value] + ' ' + p[position.value] + '　この枠を入れる前の残り ' + hoursText(monthly(ops,p,date.value,slot?.id).remaining);
+      if (!p || !validDate(date.value)) {
+        box.textContent = '担当者と日付を選ぶと、希望・スキル・追加で組める時間を確認できます。';
+        return;
+      }
+      const w = rollingHours(ops,p.id,date.value,slot?.id);
+      box.textContent = '勤務希望 '+ wishText(p.id,date.value) + '　' + positions[position.value] + ' ' + p[position.value] + '　この枠を入れる前の残り ' + hoursText(w.remaining) + '（'+shortDate(w.start)+'〜'+shortDate(w.end)+'・28時間未満）';
     };
     form.oninput = preview; preview();
     if (slot) {
@@ -150,8 +158,7 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
     const p = person(id);
     const levels = ['3','2','1'].map(n => [n,n]);
     dialog('スタッフ詳細', field('name','氏名',p?.name,'required maxlength="40"') +
-      `<div class="field-grid">${select('hall','ホールの能力値',levels,String(p?.hall || 1))}${select('kitchen','厨房の能力値',levels,String(p?.kitchen || 1))}</div>` +
-      field('limit','月間勤務時間の上限（時間）',p ? p.limit/60 : 80,'type="number" min="0" max="744" step="0.25" required'), 'スタッフ情報を保存',
+      `<div class="field-grid">${select('hall','ホールの能力値',levels,String(p?.hall || 1))}${select('kitchen','厨房の能力値',levels,String(p?.kitchen || 1))}</div>`, 'スタッフ情報を保存',
       data => commit(next => savePerson(next.operations,{...data,id})));
   }
   function editActual(id) {
@@ -160,7 +167,14 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
     const current = s.actual ?? s.duration;
     dialog('実働時間を入力', note(shortDate(s.date)+'　'+person(s.staff).name+'　予定 '+hoursText(s.duration)) +
       `<div class="field-grid">${field('hours','実働（時間）',Math.floor(current/60),'type="number" min="0" max="24" required')}${field('minutes','分',current%60,'type="number" min="0" max="59" required')}</div>` + note('休憩を除いた実働を入力してください。欠勤は0時間0分で記録できます。'),
-      '実働を保存', data => commit(next => recordActual(next.operations,id,Number(data.hours)*60+Number(data.minutes))));
+      '実働を保存', data => {
+        let w;
+        commit(next => {
+          recordActual(next.operations,id,Number(data.hours)*60+Number(data.minutes));
+          w = rollingHours(next.operations,s.staff,s.date);
+        });
+        if (w.total >= rollingLimit) return '実働を保存しました。'+shortDate(w.start)+'〜'+shortDate(w.end)+'の合計が28時間以上です。勤務枠を確認してください。';
+      });
   }
   function editLayout() {
     writable();

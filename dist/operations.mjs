@@ -1,7 +1,8 @@
 import { offsetDate, validDate, today, products, productById, places } from './domain.mjs';
 
 export const positions = { hall: 'ホール', kitchen: '厨房' };
-export const references = { open: '空いている枠', wishes: '勤務希望', skills: 'ポジション別スキル', hours: '月の残り時間' };
+export const references = { open: '空いている枠', wishes: '勤務希望', skills: 'ポジション別スキル', hours: '連続7日間の追加可能時間' };
+export const rollingLimit = 28 * 60;
 export const firstStaff = 's1';
 export const weekOf = date => offsetDate(date, -new Date(date + 'T00:00:00Z').getUTCDay());
 export const lastWeek = date => offsetDate(weekOf(date), -7);
@@ -27,28 +28,37 @@ export function hoursText(mins) {
   const abs = Math.abs(mins);
   return (mins < 0 ? '−' : '') + (abs >= 60 || !abs ? Math.floor(abs / 60) + '時間' : '') + (abs % 60 ? abs % 60 + '分' : '');
 }
-export function monthly(ops, person, date, exceptId = '') {
-  const month = date.slice(0, 7);
-  let actual = 0, planned = 0;
-  for (const slot of ops.slots) {
-    if (slot.date.slice(0, 7) !== month || slot.staff !== person.id || slot.id === exceptId) continue;
-    if (slot.actual == null) planned += slot.duration;
-    else actual += slot.actual;
+export function rollingHours(ops, staff, date, exceptId = '') {
+  const first = offsetDate(date, -6), last = offsetDate(date, 6);
+  const nearby = ops.slots.filter(s => s.staff === staff && s.id !== exceptId && s.date >= first && s.date <= last);
+  // A shift changes exactly the seven windows containing its date, including those ending later.
+  let busiest;
+  for (let i = 0; i < 7; i++) {
+    const start = offsetDate(first, i), end = offsetDate(date, i);
+    let actual = 0, planned = 0;
+    for (const slot of nearby) {
+      if (slot.date < start || slot.date > end) continue;
+      if (slot.actual == null) planned += slot.duration;
+      else actual += slot.actual;
+    }
+    const total = actual + planned;
+    if (!busiest || total > busiest.total) {
+      busiest = { start, end, actual, planned, total, remaining:Math.max(0, rollingLimit - 1 - total) };
+    }
   }
-  return { actual, planned, remaining: person.limit - actual - planned };
+  return busiest;
 }
 export function savePerson(ops, input) {
   const name = String(input.name || '').trim();
   if (!name || name.length > 40) fail('氏名を1〜40文字で入力してください。');
-  const limit = Math.round(number(input.limit, '月間上限時間', 744) * 60);
-  const person = { id: input.id || crypto.randomUUID(), name, limit };
+  const person = { id: input.id || crypto.randomUUID(), name };
   for (const position of Object.keys(positions)) {
     person[position] = number(input[position], '能力値', 3, true);
     if (person[position] < 1) fail('能力値は1〜3で入力してください。');
   }
   const index = ops.people.findIndex(p => p.id === person.id);
   if (index === -1) ops.people.push(person);
-  else ops.people[index] = person;
+  else Object.assign(ops.people[index], person);
 }
 export function saveSlot(ops, input) {
   const old = ops.slots.find(s => s.id === input.id);
@@ -61,9 +71,10 @@ export function saveSlot(ops, input) {
     const person = ops.people.find(p => p.id === staff);
     if (!person) fail('担当者を選んでください。');
     if (ops.slots.some(s => s.id !== old?.id && s.staff === staff && s.date === input.date && s.start < input.end && input.start < s.end)) fail('この担当者は同じ時間帯に別の枠が入っています。');
-    const available = monthly(ops, person, input.date, old?.id).remaining;
-    const reducing = old?.staff === staff && old.date.slice(0, 7) === input.date.slice(0, 7) && duration <= old.duration;
-    if (duration > available && !reducing) fail('月間勤務時間の上限を超えます。時間か担当者を変更してください。');
+    const window = rollingHours(ops, staff, input.date, old?.id);
+    if (duration > window.remaining) {
+      fail(`${window.start} 〜 ${window.end}の合計が${hoursText(window.total + duration)}になります。連続7日間で28時間未満になるよう、時間か担当者を変更してください。`);
+    }
   }
   const record = { id: old?.id || crypto.randomUUID(), date: input.date, start: input.start, end: input.end, breakMin: Number(input.breakMin), position: input.position, staff, duration, actual: null };
   if (old) Object.assign(old, record);
@@ -152,9 +163,9 @@ export function weekTotals(ops, week) {
 export function initialOperations(day = today()) {
   const week = weekOf(day), previous = lastWeek(day);
   const people = [
-    { id:firstStaff, name:'花子', hall:3, kitchen:1, limit:4800 },
-    { id:'s2', name:'佐藤', hall:2, kitchen:3, limit:7200 },
-    { id:'s3', name:'田中', hall:1, kitchen:2, limit:3600 }
+    { id:firstStaff, name:'花子', hall:3, kitchen:1 },
+    { id:'s2', name:'佐藤', hall:2, kitchen:3 },
+    { id:'s3', name:'田中', hall:1, kitchen:2 }
   ];
   const ops = { people, slots:[], wishes:[], layout:Object.keys(references), hidden:[], recipes:[], prices:{fugu:3400,scallop:2800,crab:4200,set:900,ponzu:340,aji:210}, closes:[], weeks:{} };
   for (let i=0; i<7; i++) {
