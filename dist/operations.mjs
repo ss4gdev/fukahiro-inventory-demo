@@ -1,0 +1,182 @@
+import { offsetDate, validDate, today, products, productById, places } from './domain.mjs';
+
+export const positions = { hall: 'ホール', kitchen: '厨房' };
+export const references = { open: '空いている枠', wishes: '勤務希望', skills: 'ポジション別スキル', hours: '月の残り時間' };
+export const firstStaff = 's1';
+export const weekOf = date => offsetDate(date, -new Date(date + 'T00:00:00Z').getUTCDay());
+export const lastWeek = date => offsetDate(weekOf(date), -7);
+const fail = message => { throw new Error(message); };
+function number(value, label, max, whole = false) {
+  const n = Number(value);
+  if (value == null || String(value).trim() === '' || !Number.isFinite(n) || n < 0 || n > max || (whole && !Number.isInteger(n))) fail(label + 'を正しく入力してください。');
+  return n;
+}
+function minutes(time) {
+  if (time === '24:00') return 1440;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('時刻を正しく入力してください。');
+  const [h, m] = time.split(':').map(Number);
+  return h * 60 + m;
+}
+function interval(date, start, end) {
+  if (!validDate(date)) fail('日付を選んでください。');
+  const duration = minutes(end) - minutes(start);
+  if (duration <= 0) fail('終了は開始より後にしてください。日をまたぐ勤務は日付ごとに分けて登録できます。');
+  return duration;
+}
+export function hoursText(mins) {
+  const abs = Math.abs(mins);
+  return (mins < 0 ? '−' : '') + (abs >= 60 || !abs ? Math.floor(abs / 60) + '時間' : '') + (abs % 60 ? abs % 60 + '分' : '');
+}
+export function monthly(ops, person, date, exceptId = '') {
+  const month = date.slice(0, 7);
+  let actual = 0, planned = 0;
+  for (const slot of ops.slots) {
+    if (slot.date.slice(0, 7) !== month || slot.staff !== person.id || slot.id === exceptId) continue;
+    if (slot.actual == null) planned += slot.duration;
+    else actual += slot.actual;
+  }
+  return { actual, planned, remaining: person.limit - actual - planned };
+}
+export function savePerson(ops, input) {
+  const name = String(input.name || '').trim();
+  if (!name || name.length > 40) fail('氏名を1〜40文字で入力してください。');
+  const limit = Math.round(number(input.limit, '月間上限時間', 744) * 60);
+  const person = { id: input.id || crypto.randomUUID(), name, limit };
+  for (const position of Object.keys(positions)) {
+    person[position] = number(input[position], '能力値', 3, true);
+    if (person[position] < 1) fail('能力値は1〜3で入力してください。');
+  }
+  const index = ops.people.findIndex(p => p.id === person.id);
+  if (index === -1) ops.people.push(person);
+  else ops.people[index] = person;
+}
+export function saveSlot(ops, input) {
+  const old = ops.slots.find(s => s.id === input.id);
+  if (old && old.actual != null) fail('実働を登録した枠は、実働時間から修正してください。');
+  const duration = interval(input.date, input.start, input.end) - number(input.breakMin, '休憩時間', 1440, true);
+  if (duration <= 0) fail('休憩を除いた勤務時間は1分以上必要です。');
+  if (!Object.hasOwn(positions, input.position)) fail('ポジションを選んでください。');
+  const staff = input.staff || '';
+  if (staff) {
+    const person = ops.people.find(p => p.id === staff);
+    if (!person) fail('担当者を選んでください。');
+    if (ops.slots.some(s => s.id !== old?.id && s.staff === staff && s.date === input.date && s.start < input.end && input.start < s.end)) fail('この担当者は同じ時間帯に別の枠が入っています。');
+    const available = monthly(ops, person, input.date, old?.id).remaining;
+    const reducing = old?.staff === staff && old.date.slice(0, 7) === input.date.slice(0, 7) && duration <= old.duration;
+    if (duration > available && !reducing) fail('月間勤務時間の上限を超えます。時間か担当者を変更してください。');
+  }
+  const record = { id: old?.id || crypto.randomUUID(), date: input.date, start: input.start, end: input.end, breakMin: Number(input.breakMin), position: input.position, staff, duration, actual: null };
+  if (old) Object.assign(old, record);
+  else ops.slots.push(record);
+  return record;
+}
+export function recordActual(ops, id, value, day = today()) {
+  const slot = ops.slots.find(s => s.id === id);
+  if (!slot?.staff || slot.date > day) fail('実働は担当者が決まった当日以前の枠に入力できます。');
+  const actual = number(value, '休憩を除く実働時間', 1440, true);
+  const other = ops.slots.filter(s => s.id !== id && s.date === slot.date && s.staff === slot.staff).reduce((total, s) => total + (s.actual || 0), 0);
+  if (actual + other > 1440) fail('1日の実働合計が24時間を超えます。');
+  slot.actual = actual;
+}
+export function saveWish(ops, input) {
+  if (!ops.people.some(p => p.id === input.staff) || !validDate(input.date) || !['work','off','clear'].includes(input.type)) fail('担当者・日付・希望を選んでください。');
+  if (input.type === 'work') interval(input.date, input.start, input.end);
+  ops.wishes = ops.wishes.filter(w => w.staff !== input.staff || w.date !== input.date);
+  if (input.type !== 'clear') ops.wishes.push({ staff: input.staff, date: input.date, type: input.type, start: input.start, end: input.end });
+}
+export const baseUnits = p => p.unit === 'kg' ? 'g' : p.unit;
+const scale = id => productById(id).unit === 'kg' ? 1000 : 1;
+export function saveRecipe(ops, input) {
+  const name = String(input.name || '').trim();
+  if (!name || name.length > 60) fail('メニュー名を1〜60文字で入力してください。');
+  const lines = products.map(p => ({ product: p.id, base: number(input[p.id] || 0, p.name + 'の分量', 1000000, true) })).filter(row => row.base > 0);
+  if (!lines.length) fail('食材を1種類以上入力してください。');
+  const recipe = { id: input.id || crypto.randomUUID(), name, lines };
+  const index = ops.recipes.findIndex(r => r.id === recipe.id);
+  if (index >= 0) ops.recipes[index] = recipe;
+  else ops.recipes.push(recipe);
+}
+export function closeDay(state, input, dateNow = today()) {
+  const ops = state.operations;
+  if (!validDate(input.date) || input.date > dateNow) fail('営業日は本日以前を選んでください。');
+  if (!places.some(p => p.site === input.site)) fail('拠点を選んでください。');
+  if (ops.closes.some(c => c.date === input.date && c.site === input.site)) fail('この営業日・拠点は反映済みです。');
+  const need = new Map(), sales = [];
+  for (const recipe of ops.recipes) {
+    const count = number(input[recipe.id] || 0, recipe.name + 'の販売数', 100000, true);
+    if (!count) continue;
+    const unitCost = recipe.lines.reduce((sum, line) => sum + line.base / scale(line.product) * ops.prices[line.product], 0);
+    sales.push({ name: recipe.name, count, unitCost });
+    for (const line of recipe.lines) need.set(line.product, (need.get(line.product) || 0) + count * line.base);
+  }
+  const deductions = [];
+  for (const [id, quantity] of need) {
+    let remaining = quantity;
+    const lots = state.lots.filter(lot => lot.productId === id && lot.qty > 0 && lot.received <= input.date && places.find(p => p.id === lot.placeId)?.site === input.site)
+      .sort((a,b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || a.received.localeCompare(b.received));
+    for (const lot of lots) {
+      const qty = Math.min(remaining, lot.qty);
+      if (qty) deductions.push({ lot, qty });
+      remaining -= qty;
+      if (!remaining) break;
+    }
+    if (remaining) fail(productById(id).name + 'の在庫が不足しています。入荷または販売数を確認してください。');
+  }
+  for (const { lot, qty } of deductions) {
+    state.events.push({ id: crypto.randomUUID(), type: 'out', lotId: lot.id, productId: lot.productId, placeId: lot.placeId, qty, originalQty: qty, before: lot.qty, after: lot.qty - qty, actor: 'マネージャー', role: 'manager', at: new Date().toISOString(), memo: input.date + ' 営業締め', fromClose: true });
+    lot.qty -= qty;
+  }
+  ops.closes.push({ date: input.date, site: input.site, sales });
+}
+export function saveWeek(ops, week, input) {
+  if (!validDate(week) || weekOf(week) !== week) fail('対象週を確認してください。');
+  const opening = number(input.opening, '期首在庫額', 1e10);
+  const purchases = number(input.purchases, '仕入合計額', 1e10);
+  const revenue = number(input.revenue, '売上合計額', 1e10);
+  const items = products.map(p => {
+    const qty = number(input['qty-' + p.id], p.name + 'の棚卸数量', 1e6);
+    if (Math.abs(qty * scale(p.id) - Math.round(qty * scale(p.id))) > 1e-7) fail(p.name + 'の数量単位を確認してください。');
+    return { product: p.id, qty, price: number(input['price-' + p.id], p.name + 'の仕入単価', 1e8) };
+  });
+  const closing = Math.round(items.reduce((sum, item) => sum + item.qty * item.price, 0));
+  if (closing > opening + purchases) fail('期末在庫額が期首在庫額と仕入額の合計を超えています。入力を確認してください。');
+  ops.weeks[week] = { opening, purchases, revenue, items, closing };
+}
+export function weekTotals(ops, week) {
+  const end = offsetDate(week, 6);
+  const entries = ops.closes.filter(c => c.date >= week && c.date <= end);
+  const theory = Math.round(entries.flatMap(c => c.sales).reduce((sum, sale) => sum + sale.count * sale.unitCost, 0));
+  const report = ops.weeks[week];
+  return { theory, days: new Set(entries.map(c => c.date)).size, actual: report ? report.opening + report.purchases - report.closing : null };
+}
+export function initialOperations(day = today()) {
+  const week = weekOf(day), previous = lastWeek(day);
+  const people = [
+    { id:firstStaff, name:'花子', hall:3, kitchen:1, limit:4800 },
+    { id:'s2', name:'佐藤', hall:2, kitchen:3, limit:7200 },
+    { id:'s3', name:'田中', hall:1, kitchen:2, limit:3600 }
+  ];
+  const ops = { people, slots:[], wishes:[], layout:Object.keys(references), hidden:[], recipes:[], prices:{fugu:3400,scallop:2800,crab:4200,set:900,ponzu:340,aji:210}, closes:[], weeks:{} };
+  for (let i=0; i<7; i++) {
+    const date = offsetDate(week, i);
+    for (const [position, staff] of [['hall', i % 3 === 0 ? '' : firstStaff], ['kitchen', i % 2 === 0 ? 's2' : '']]) {
+      const slot = saveSlot(ops, { date, position, start:'17:00', end:'21:00', breakMin:0, staff });
+      if (staff && date < day) slot.actual = i % 2 === 0 ? 210 : 240;
+    }
+    saveWish(ops, { staff:'s3', date, type:i === 1 ? 'off' : 'work', start:'16:00', end:'22:00' });
+  }
+  saveRecipe(ops, { id:'sashimi', name:'ふぐとほたての刺身', fugu:60, scallop:30 });
+  saveRecipe(ops, { id:'hotpot', name:'ふぐ鍋セット', set:1 });
+  for (let i=0; i<7; i++) {
+    const date = offsetDate(previous,i);
+    ops.closes.push({ date, site:places[0].site, sales:[{name:'ふぐとほたての刺身',count:12+i,unitCost:288},{name:'ふぐ鍋セット',count:3,unitCost:900}] });
+    ops.closes.push({ date, site:places[2].site, sales:[{name:'ふぐとほたての刺身',count:4+i,unitCost:288}] });
+  }
+  const report = { opening:24000, purchases:58000, revenue:165000 };
+  for (const p of products) {
+    report['qty-' + p.id] = p.unit === 'kg' ? 1.5 : 2;
+    report['price-' + p.id] = ops.prices[p.id];
+  }
+  saveWeek(ops, previous, report);
+  return ops;
+}

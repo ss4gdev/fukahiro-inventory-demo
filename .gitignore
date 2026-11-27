@@ -8,6 +8,8 @@ dist/*
 !dist/index.html
 !dist/app.js
 !dist/domain.mjs
+!dist/operations.mjs
+!dist/operations-ui.mjs
 !dist/styles.css
 !.github/
 .github/*

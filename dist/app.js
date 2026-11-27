@@ -1,14 +1,37 @@
 import { STORAGE_KEY, products, places, roles, productById, placeById, today, seed, total, toBase, formatQty, expiryStatus, transact, correct, isValidState } from './domain.mjs';
+import { initialOperations } from './operations.mjs';
+import { renderOperations, resetOperationsView } from './operations-ui.mjs';
 
 const $ = (q, root = document) => root.querySelector(q);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const tabs = [{id:'inventory',label:'在庫一覧'}, {id:'movement',label:'入出庫'}, {id:'lots',label:'ロットと期限'}, {id:'history',label:'権限と履歴'}];
+const tabs = [{id:'inventory',label:'在庫一覧'}, {id:'movement',label:'入出庫'}, {id:'lots',label:'ロットと期限',short:'期限'}, {id:'history',label:'権限と履歴',short:'履歴'}, {id:'costs',label:'週次原価率',short:'週次原価'}, {id:'shifts',label:'シフト管理',short:'シフト'}];
 const dateLabel = s => s ? `${Number(s.slice(5,7))}/${Number(s.slice(8,10))}` : '未記入';
 const timeLabel = s => new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(s));
 let state, warning = '', role = 'staff', tab = 'inventory', filter = {search:'',site:'',place:'',expiry:'all'}, historyFilter = {type:'all',actor:'all'}, lastReceipt = null;
-try { const saved = localStorage.getItem(STORAGE_KEY); if (saved) { const parsed = JSON.parse(saved); if (!isValidState(parsed)) throw new Error('invalid'); state = parsed; } else {state = seed(); localStorage.setItem(STORAGE_KEY,JSON.stringify(state));} }
-catch {state = seed();warning = '保存データを利用できないため、初期データを一時表示しています。保存できる場合は次の登録時に更新します。';}
-function persist(next) { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); state = next; warning = ''; }
+let lastStored;
+try {
+  lastStored = localStorage.getItem(STORAGE_KEY);
+  state = lastStored === null ? seed() : JSON.parse(lastStored);
+  if (!isValidState(state)) throw new Error('invalid');
+} catch {
+  state = seed();
+  warning = '保存データを利用できないため、初期データを一時表示しています。';
+}
+if (!state.operations) {
+  state.operations = initialOperations();
+  if (!warning) {
+    try { persist(state); }
+    catch { warning = 'ブラウザに初期データを保存できませんでした。'; }
+  }
+}
+function persist(next) {
+  if (localStorage.getItem(STORAGE_KEY) !== lastStored) throw new Error('別のタブで更新されています。再読み込みしてから登録してください。');
+  const payload = JSON.stringify(next);
+  localStorage.setItem(STORAGE_KEY, payload);
+  lastStored = payload;
+  state = next;
+  warning = '';
+}
 function toast(message) { $('#toast').textContent = message; $('#toast').classList.add('show'); clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('#toast').classList.remove('show'),4500); }
 function badge(lot) {const s=expiryStatus(lot);return `<span class="badge ${s.key}">${s.text}</span>`;}
 function activeLots() {return state.lots.filter(l=>l.qty>0);}
@@ -25,13 +48,16 @@ function shell() {
   $('#app').innerHTML = `<aside class="sidebar"><a class="brand" href="#inventory" aria-label="深廣 在庫一覧"><span>深廣</span></a><div class="workspace-label">在庫管理</div><nav aria-label="メインメニュー">${tabs.map(t=>`<button data-tab="${t.id}" class="nav-item ${tab===t.id?'active':''}" ${tab===t.id?'aria-current="page"':''}><span>${t.label}</span></button>`).join('')}</nav><div class="sidebar-actions"><button class="reset-link" data-reset>初期データに戻す</button></div></aside>
   <div class="app-main"><header class="topbar"><div class="breadcrumb">深廣 <span>/</span> <strong>${tabs.find(t=>t.id===tab).label}</strong></div><div class="role-control"><label for="role-select">役割</label><select id="role-select" aria-label="役割"><option value="staff" ${role==='staff'?'selected':''}>スタッフ</option><option value="manager" ${role==='manager'?'selected':''}>マネージャー</option></select></div></header>
   <main id="main">${warning?`<p class="error-box" role="alert">${esc(warning)}</p>`:''}<div id="page"></div><footer class="page-footer"><button data-reset>初期データに戻す</button></footer></main></div>
-  <nav class="mobile-nav" aria-label="モバイルメニュー">${tabs.map(t=>`<button data-tab="${t.id}" class="${tab===t.id?'active':''}" ${tab===t.id?'aria-current="page"':''}><span>${t.label}</span></button>`).join('')}</nav>`;
+  <nav class="mobile-nav" aria-label="モバイルメニュー">${tabs.map(t=>`<button data-tab="${t.id}" aria-label="${t.label}" class="${tab===t.id?'active':''}" ${tab===t.id?'aria-current="page"':''}><span>${t.short || t.label}</span></button>`).join('')}</nav>`;
   $('#role-select').addEventListener('change',e=>{role=e.target.value;lastReceipt=null;render();toast(`${roles[role].label}に切り替えました`);});
   $('#app').onclick=onAction;
   renderPage();
 }
 function render() {shell();}
-function navigate(next) {tab=next;lastReceipt=null;render();window.scrollTo({top:0,behavior:'instant'});}
+function navigate(next, updateHash = true) {
+  if (updateHash && location.hash !== '#' + next) history.pushState(null, '', '#' + next);
+  tab=next;lastReceipt=null;render();window.scrollTo({top:0,behavior:'instant'});
+}
 function heading(title,action='') {return `<div class="page-heading"><h1>${title}</h1>${action}</div>`;}
 function filtersHTML() {return `<div class="filters"><label class="search-field"><span class="sr-only">商品・ロットを検索</span><input id="search" type="search" placeholder="商品名・商品コード・ロットで検索" value="${esc(filter.search)}"></label><div class="select-filters"><label><span class="sr-only">拠点</span><select id="site-filter"><option value="">すべての拠点</option>${[...new Set(places.map(p=>p.site))].map(s=>`<option ${filter.site===s?'selected':''}>${s}</option>`).join('')}</select></label><label><span class="sr-only">保管場所</span><select id="place-filter"><option value="">すべての保管場所</option>${places.filter(p=>!filter.site||p.site===filter.site).map(p=>`<option value="${p.id}" ${filter.place===p.id?'selected':''}>${filter.site?'':p.site+' / '}${p.name}</option>`).join('')}</select></label></div></div>`;}
 function bindFilters(callback) {
@@ -44,6 +70,10 @@ function renderPage() {
   if(tab==='movement') movementPage();
   if(tab==='lots') lotsPage();
   if(tab==='history') historyPage();
+  if(tab==='shifts' || tab==='costs') renderOperations({
+    page:$('#page'), tab, role, state, render, openDialog, toast, showFormError,
+    commit(change) { const next = structuredClone(state); change(next); persist(next); }
+  });
 }
 function inventoryPage() {
   const lots=activeLots(), near=lots.filter(l=>expiryStatus(l).key==='soon').length, unknown=lots.filter(l=>!l.expiry).length;
@@ -135,8 +165,8 @@ function openCorrection(eventId) {
   $('#correction-form').onsubmit=event=>{event.preventDefault();const form=event.currentTarget,b=$('[type="submit"]',form);if(b.disabled)return;b.disabled=true;try{persist(correct(state,eventId,form.elements.quantity.value,form.elements.unit.value,form.elements.reason.value,role));$('#dialog').close();render();toast('数量を訂正し、理由を履歴に残しました');}catch(error){showFormError(form,error);b.disabled=false;}};
 }
 function resetDialog() {
-  openDialog('初期データに戻しますか？',`<div class="reset-content"><p>このブラウザの入出庫と訂正履歴を消し、初期データに戻します。</p><div class="reset-actions"><button class="button outline" id="cancel-reset">戻る</button><button class="button primary" id="confirm-reset">初期データに戻す</button></div><p class="error-box" role="alert" tabindex="-1" hidden></p></div>`);
-  $('#cancel-reset').onclick=()=>$('#dialog').close();$('#confirm-reset').onclick=()=>{try{persist(seed());filter={search:'',site:'',place:'',expiry:'all'};historyFilter={type:'all',actor:'all'};$('#dialog').close();navigate('inventory');toast('初期データに戻しました');}catch(error){showFormError($('.reset-content'),error);}};
+  openDialog('初期データに戻しますか？',`<div class="reset-content"><p>このブラウザの在庫・履歴・シフト・原価の入力を消し、初期データに戻します。</p><div class="reset-actions"><button class="button outline" id="cancel-reset">戻る</button><button class="button primary" id="confirm-reset">初期データに戻す</button></div><p class="error-box" role="alert" tabindex="-1" hidden></p></div>`);
+  $('#cancel-reset').onclick=()=>$('#dialog').close();$('#confirm-reset').onclick=()=>{try{persist({...seed(),operations:initialOperations()});resetOperationsView();filter={search:'',site:'',place:'',expiry:'all'};historyFilter={type:'all',actor:'all'};$('#dialog').close();navigate('inventory');toast('初期データに戻しました');}catch(error){showFormError($('.reset-content'),error);}};
 }
 function onAction(e) {
   const b=e.target.closest('button');if(!b||b.disabled)return;
@@ -149,5 +179,7 @@ function onAction(e) {
   if(b.dataset.correct)openCorrection(b.dataset.correct);
   if(b.hasAttribute('data-reset'))resetDialog();
 }
-window.addEventListener('hashchange',()=>{if(location.hash==='#inventory')navigate('inventory');});
+function hashTab() { return tabs.find(t=>t.id===location.hash.slice(1))?.id || 'inventory'; }
+window.addEventListener('hashchange',()=>navigate(hashTab(),false));
+tab=hashTab();
 render();
