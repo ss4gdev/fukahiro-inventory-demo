@@ -1,5 +1,5 @@
-import { today, validDate, offsetDate, products, places, saturdayBook, formatQty } from './domain.mjs';
-import { positions, references, firstStaff, weekOf, lastWeek, rollingHours, rollingLimit, hoursText, savePerson, saveSlot, recordActual, saveWish, closeDay, saveWeek, weekTotals, saveRecipe, baseUnits } from './operations.mjs';
+import { today, validDate, offsetDate, productById, recipeProducts, places, saturdayBook, formatQty } from './domain.mjs';
+import { positions, references, firstStaff, weekOf, lastWeek, rollingHours, rollingLimit, hoursText, savePerson, saveSlot, recordActual, saveWish, closeDay, saveWeek, countProducts, weekTotals, saveRecipe, baseUnits } from './operations.mjs';
 
 const freshView = () => ({ shiftWeek:weekOf(today()), costWeek:lastWeek(today()), shiftTab:'schedule', costTab:'report', slotFilter:'open', focus:'', businessDate:today(), site:places[0].site });
 let view = freshView();
@@ -203,7 +203,7 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
     return weekBar() + `<div class="cost-metrics"><div><span>理論原価率</span><strong>${rate(t.days ? t.theory : null)}</strong><small>レシピ原価 × 販売数</small></div><div><span>実績原価率</span><strong>${rate(t.actual)}</strong><small>期首在庫 ＋ 仕入 − 期末在庫</small></div></div>` +
       area('週次集計', moneyLine('売上合計',r?.revenue) + moneyLine('理論原価（営業締め登録分）',t.days ? t.theory : null) + moneyLine('実績原価',t.actual) + note('営業締めの登録日数　'+coverage) + (r?.revenue === 0 ? note('売上が0円の週は原価率を算出できません。') : ''), manager ? button('week','週次金額を入力','','primary') : '') +
       area('棚卸と仕入',moneyLine('日曜開始時の在庫額',r?.opening) + moneyLine('週の仕入合計',r?.purchases) + moneyLine('土曜終了時の在庫額',r?.closing) + (r ? r.items.map(item => {
-        const p = products.find(p => p.id === item.product);
+        const p = productById(item.product, ops);
         return `<div class="op-line"><span>${e(p.name)}</span><span>${item.qty} ${p.unit} × ${yen(item.price)}</span></div>`;
       }).join('') : ''));
   }
@@ -211,26 +211,29 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
     writable();
     const r=ops.weeks[week], previous=ops.weeks[offsetDate(week,-7)];
     const book=saturdayBook(state,end);
+    const counted=countProducts(state,week);
     const form=dialog('週次金額と土曜の棚卸',note(shortDate(week)+' 〜 '+shortDate(end)+'　全拠点合計') +
       field('revenue','週の売上合計（円）',r?.revenue,moneyInput) + field('purchases','週の仕入合計（円）',r?.purchases,moneyInput) +
       field('opening','期首在庫額（円）',r?.opening ?? previous?.closing,moneyInput) +
       '<h3>土曜終了時の実測</h3>'+note('在庫がない品目は0を入力してください。空欄は未計数です。')+
+      (counted.some(p=>p.stage==='raw') ? note('フグは加工前に残った重量と加工後の部位をそれぞれ計数し、各品目の棚卸単価を入力します。') : '')+
       note(book ? '帳簿は土曜終了時までに記録された全拠点・全ロットの合計です。' : '対象の土曜終了時点の帳簿を比較できる記録がありません。実測のみ入力できます。')+
       (book ? '<label class="count-filter"><input type="checkbox" data-only-differences> 差異のある品目だけ表示</label>' : '')+
-      products.map(p=>{
+      counted.map(p=>{
         const line=r?.items.find(i=>i.product===p.id);
-        return `<fieldset class="op-ingredient"><legend>${e(p.name)}</legend><div class="field-grid">${field('qty-'+p.id,'実測数量（'+p.unit+'）',line?.qty,`type="number" min="0" max="1000000" step="${p.unit==='kg'?'0.001':'1'}" required`)}${field('price-'+p.id,'単価（円 / '+p.unit+'）',line?.price ?? ops.prices[p.id],moneyInput)}</div><p class="stock-valuation" data-item-value="${p.id}"></p></fieldset>`;
+        return `<fieldset class="op-ingredient"><legend>${e(p.name)}</legend><div class="field-grid">${field('qty-'+p.id,'実測数量（'+p.unit+'）',line?.qty,`type="number" min="0" max="1000000" step="${p.unit==='kg'?'0.001':'1'}" required`)}${field('price-'+p.id,'単価（円 / '+p.unit+'）',line?.price ?? ops.prices[p.id],moneyInput.replace('required',''))}</div><p class="stock-valuation" data-item-value="${p.id}"></p></fieldset>`;
       }).join('')+'<div class="op-context" data-count-summary role="status"></div>'+note('保存すると週次原価率に反映されます。ロット別の在庫数量は変更されません。'),
-      '週次金額を保存', data=>commit(next=>saveWeek(next.operations,week,data)));
+      '週次金額を保存', data=>commit(next=>saveWeek(next.operations,week,data,counted)));
     const preview=()=>{
       let uncounted=0, invalid=0, differences=0, value=0;
-      for(const p of products) {
+      for(const p of counted) {
         const qty=form.elements['qty-'+p.id], price=form.elements['price-'+p.id];
+        price.required=qty.valueAsNumber>0;
         const item=form.querySelector(`[data-item-value="${p.id}"]`);
         if(qty.validity.badInput || price.validity.badInput) {invalid++;item.textContent='数量・単価を確認';}
         else if(qty.value==='') {uncounted++;item.textContent='未計数';}
         else if(!qty.validity.valid || !price.validity.valid) {invalid++;item.textContent='数量・単価を確認';}
-        else {const amount=qty.valueAsNumber*price.valueAsNumber;value+=amount;item.textContent='計数済み · '+yen(amount);}
+        else {const amount=qty.valueAsNumber*(price.value ? price.valueAsNumber : 0);value+=amount;item.textContent='計数済み · '+yen(amount);}
         if(book) {
           let mismatch=false;
           const expected=book.get(p.id);
@@ -265,22 +268,24 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
   }
   function recipes() {
     return area('メニュー別レシピ',ops.recipes.map(r => `<div class="op-line"><div><strong>${e(r.name)}</strong><small>${r.lines.map(l => {
-      const p = products.find(p => p.id === l.product);
+      const p = productById(l.product, ops);
       return e(p.name)+' '+l.base+baseUnits(p);
     }).join(' ／ ')}</small></div>${manager ? button('recipe','編集',r.id) : ''}</div>`).join(''),manager ? button('recipe','レシピ追加','','primary') : '') +
-      area('理論原価の計算単価',products.map(p => `<div class="op-line"><span>${e(p.name)}</span><strong>${yen(ops.prices[p.id])} / ${p.unit}</strong></div>`).join(''),manager ? button('prices','単価を編集') : '');
+      area('理論原価の計算単価',recipeProducts(ops).map(p => `<div class="op-line"><span>${e(p.name)}</span><strong>${ops.prices[p.id] == null ? '未設定' : yen(ops.prices[p.id])+' / '+p.unit}</strong></div>`).join(''),manager ? button('prices','単価を編集') : '');
   }
   function editRecipe(id) {
     writable();
     const r = ops.recipes.find(r => r.id === id);
-    dialog('1食分のレシピ',field('name','メニュー名',r?.name,'required maxlength="60"') + products.map(p => field(p.id,p.name+'（'+baseUnits(p)+'）',r?.lines.find(l => l.product === p.id)?.base ?? 0,'type="number" min="0" step="1" required')).join(''),
+    dialog('1食分のレシピ',field('name','メニュー名',r?.name,'required maxlength="60"') + note('フグは加工後の各部位を1食で使う重量（g）で登録します。') + recipeProducts(ops).map(p => field(p.id,p.name+'（'+baseUnits(p)+'）',r?.lines.find(l => l.product === p.id)?.base ?? 0,'type="number" min="0" step="1" required')).join(''),
       'レシピを保存',data => commit(next => saveRecipe(next.operations,{...data,id})));
   }
   function prices() {
     writable();
-    dialog('食材の計算単価',note('次の営業締めから使う単価です。') + products.map(p => field(p.id,p.name+'（円 / '+p.unit+'）',ops.prices[p.id],moneyInput)).join(''),
+    const ingredients = recipeProducts(ops);
+    dialog('食材の計算単価',note('次の営業締めから使う単価です。フグは加工後の部位ごとに円/kgを設定します。') + ingredients.map(p => field(p.id,p.name+'（円 / '+p.unit+'）',ops.prices[p.id],moneyInput.replace('required',''))).join(''),
       '単価を保存',data => commit(next => {
-        for (const p of products) {
+        for (const p of ingredients) {
+          if (data[p.id] === '') { delete next.operations.prices[p.id]; continue; }
           const price = Number(data[p.id]);
           if (!Number.isSafeInteger(price) || price < 0 || price > 1e8) throw new Error('単価を確認してください。');
           next.operations.prices[p.id] = price;

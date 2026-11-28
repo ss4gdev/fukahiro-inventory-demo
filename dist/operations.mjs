@@ -1,4 +1,4 @@
-import { offsetDate, validDate, today, products, productById, places } from './domain.mjs';
+import { offsetDate, validDate, today, products, allProducts, recipeProducts, productById, places } from './domain.mjs';
 
 export const positions = { hall: 'ホール', kitchen: '厨房' };
 export const references = { open: '空いている枠', wishes: '勤務希望', skills: 'ポジション別スキル', hours: '連続7日間の追加可能時間' };
@@ -96,11 +96,11 @@ export function saveWish(ops, input) {
   if (input.type !== 'clear') ops.wishes.push({ staff: input.staff, date: input.date, type: input.type, start: input.start, end: input.end });
 }
 export const baseUnits = p => p.unit === 'kg' ? 'g' : p.unit;
-const scale = id => productById(id).unit === 'kg' ? 1000 : 1;
+const scale = p => p.unit === 'kg' ? 1000 : 1;
 export function saveRecipe(ops, input) {
   const name = String(input.name || '').trim();
   if (!name || name.length > 60) fail('メニュー名を1〜60文字で入力してください。');
-  const lines = products.map(p => ({ product: p.id, base: number(input[p.id] || 0, p.name + 'の分量', 1000000, true) })).filter(row => row.base > 0);
+  const lines = recipeProducts(ops).map(p => ({ product: p.id, base: number(input[p.id] || 0, p.name + 'の分量', 1000000, true) })).filter(row => row.base > 0);
   if (!lines.length) fail('食材を1種類以上入力してください。');
   const recipe = { id: input.id || crypto.randomUUID(), name, lines };
   const index = ops.recipes.findIndex(r => r.id === recipe.id);
@@ -116,7 +116,11 @@ export function closeDay(state, input, dateNow = today()) {
   for (const recipe of ops.recipes) {
     const count = number(input[recipe.id] || 0, recipe.name + 'の販売数', 100000, true);
     if (!count) continue;
-    const unitCost = recipe.lines.reduce((sum, line) => sum + line.base / scale(line.product) * ops.prices[line.product], 0);
+    const unitCost = recipe.lines.reduce((sum, line) => {
+      const p = productById(line.product, ops), price = ops.prices[line.product];
+      if (!Number.isFinite(price)) fail(p.name + 'の計算単価を「レシピ・単価」で設定してください。');
+      return sum + line.base / scale(p) * price;
+    }, 0);
     sales.push({ name: recipe.name, count, unitCost });
     for (const line of recipe.lines) need.set(line.product, (need.get(line.product) || 0) + count * line.base);
   }
@@ -131,7 +135,7 @@ export function closeDay(state, input, dateNow = today()) {
       remaining -= qty;
       if (!remaining) break;
     }
-    if (remaining) fail(productById(id).name + 'の在庫が不足しています。入荷または販売数を確認してください。');
+    if (remaining) fail(productById(id, ops).name + 'の在庫が不足しています。入荷または販売数を確認してください。');
   }
   for (const { lot, qty } of deductions) {
     state.events.push({ id: crypto.randomUUID(), type: 'out', lotId: lot.id, productId: lot.productId, placeId: lot.placeId, qty, originalQty: qty, before: lot.qty, after: lot.qty - qty, actor: 'マネージャー', role: 'manager', at: new Date().toISOString(), memo: input.date + ' 営業締め', fromClose: true });
@@ -139,15 +143,26 @@ export function closeDay(state, input, dateNow = today()) {
   }
   ops.closes.push({ date: input.date, site: input.site, sales });
 }
-export function saveWeek(ops, week, input) {
+export function countProducts(state, week) {
+  const end = offsetDate(week, 6);
+  const ids = new Set(products.map(p => p.id));
+  for (const item of state.operations.weeks[week]?.items ?? []) ids.add(item.product);
+  for (const lot of state.lots) if (lot.received <= end) ids.add(lot.productId);
+  return allProducts(state.operations).filter(p => ids.has(p.id));
+}
+export function saveWeek(ops, week, input, counted) {
   if (!validDate(week) || weekOf(week) !== week) fail('対象週を確認してください。');
   const opening = number(input.opening, '期首在庫額', 1e10);
   const purchases = number(input.purchases, '仕入合計額', 1e10);
   const revenue = number(input.revenue, '売上合計額', 1e10);
-  const items = products.map(p => {
+  const itemsToValue = counted ?? allProducts(ops).filter(p => products.includes(p) ||
+    Object.hasOwn(input,'qty-' + p.id) || ops.weeks[week]?.items.some(item => item.product === p.id));
+  const items = itemsToValue.map(p => {
     const qty = number(input['qty-' + p.id], p.name + 'の棚卸数量', 1e6);
-    if (Math.abs(qty * scale(p.id) - Math.round(qty * scale(p.id))) > 1e-7) fail(p.name + 'の数量単位を確認してください。');
-    return { product: p.id, qty, price: number(input['price-' + p.id], p.name + 'の仕入単価', 1e8) };
+    if (Math.abs(qty * scale(p) - Math.round(qty * scale(p))) > 1e-7) fail(p.name + 'の数量単位を確認してください。');
+    const rawPrice = input['price-' + p.id];
+    const price = !qty && String(rawPrice ?? '').trim() === '' ? null : number(rawPrice, p.name + 'の棚卸単価', 1e8);
+    return { product: p.id, qty, price };
   });
   const closing = Math.round(items.reduce((sum, item) => sum + item.qty * item.price, 0));
   if (closing > opening + purchases) fail('期末在庫額が期首在庫額と仕入額の合計を超えています。入力を確認してください。');

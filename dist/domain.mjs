@@ -16,9 +16,28 @@ export const roles = {
   staff: { label: 'スタッフ', name: 'スタッフ 花子（仮）' },
   manager: { label: 'マネージャー', name: 'マネージャー 太郎（仮）' },
 };
-export const productById = id => products.find(p => p.id === id);
+export const wholeFugu = 'fugu-whole';
+const exampleParts = [
+  { id: 'fugu', name: '切身', wholeRate: null, partRate: null },
+  { id: 'fp-2', name: 'あら', wholeRate: null, partRate: null },
+];
+export const fuguParts = ops => ops?.fuguParts ?? exampleParts;
+export const rawPartId = partId => 'raw-' + partId;
+export function allProducts(ops) {
+  const raw = { id: wholeFugu, name: 'とらふぐ 丸（加工前）', code: 'F-R00', stage: 'raw', category: 'フグ・加工前', unit: 'kg' };
+  const result = [...products, raw];
+  for (const [index, part] of fuguParts(ops).entries()) {
+    const code = String(index + 1).padStart(2, '0');
+    const name = 'とらふぐ ' + part.name;
+    if (part.id !== 'fugu') result.push({ id: part.id, name: name + '（加工後）', category: 'フグ・部位', code: 'F-P' + code, unit: 'kg' });
+    result.push({ ...raw, id: rawPartId(part.id), partId: part.id, name: name + '（加工前）', code: 'F-R' + code });
+  }
+  return result;
+}
+export const productById = (id, ops) => products.find(p => p.id === id) ?? allProducts(ops).find(p => p.id === id);
+export const recipeProducts = ops => allProducts(ops).filter(p => p.stage !== 'raw');
 export const placeById = id => places.find(p => p.id === id);
-export function today() { return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date()); }
+export function today(instant = new Date()) { return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(instant); }
 export function offsetDate(date, days) { return new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10); }
 export function validDate(s) { const ms = Date.parse(s + 'T00:00:00Z'); return /^\d{4}-\d{2}-\d{2}$/.test(s || '') && Number(s.slice(0, 4)) >= 1900 && Number(s.slice(0, 4)) <= 2200 && Number.isFinite(ms) && new Date(ms).toISOString().slice(0,10) === s; }
 export function expiryStatus(lot, day = today()) {
@@ -77,7 +96,7 @@ export function saturdayBook(state, saturday, now = today()) {
   for (const event of state.events) {
     if (Date.parse(event.at) < cutoff) balances.set(event.lotId, event);
   }
-  const totals = new Map(products.map(p => [p.id, 0]));
+  const totals = new Map(allProducts(state.operations).map(p => [p.id, 0]));
   for (const event of balances.values()) totals.set(event.productId, totals.get(event.productId) + event.after);
   return totals;
 }
@@ -86,7 +105,7 @@ export function transact(state, input, role, now = new Date().toISOString()) {
   if (!roles[role]) throw new Error('デモの役割を選択してください。');
   if (input.operationId && state.events.some(e=>e.id===input.operationId && e.type===input.type && e.role===role && e.productId===input.productId && e.placeId===input.placeId)) return state;
   const next = structuredClone(state);
-  const product = productById(input.productId);
+  const product = productById(input.productId, state.operations);
   if (!product || !placeById(input.placeId)) throw new Error('商品と保管場所を選択してください。');
   if (!['in','out'].includes(input.type)) throw new Error('入荷または使用を選択してください。');
   const qty = toBase(input.quantity, input.unit, product);
@@ -120,7 +139,7 @@ export function correct(state, eventId, raw, unit, reason, role, now = new Date(
   const next = structuredClone(state);
   const original = next.events.find(e => e.id === eventId && ['in','out'].includes(e.type));
   if (!original) throw new Error('訂正できる入出庫記録がありません。');
-  const product = productById(original.productId);
+  const product = productById(original.productId, state.operations);
   const qty = toBase(raw,unit,product);
   const note = cleanText(reason,'訂正理由',true);
   if (qty === original.qty) throw new Error('変更後の数量が同じです。異なる数量を入力してください。');
@@ -135,7 +154,19 @@ export function correct(state, eventId, raw, unit, reason, role, now = new Date(
   return next;
 }
 export function isValidState(value) {
+  const parts = value?.operations?.fuguParts;
+  if (parts !== undefined && (!Array.isArray(parts) || !parts.some(p => p?.id === 'fugu') ||
+      !parts.every(p => p && /^(fugu|fp-[1-9]\d*)$/.test(p.id) && typeof p.name === 'string' && p.name.trim().length > 0 && p.name.length <= 30 &&
+        [p.wholeRate, p.partRate].every(n => n === null || (Number.isFinite(n) && n >= 0 && n <= 100))) ||
+      new Set(parts.map(p => p.id)).size !== parts.length)) return false;
+  const catalog = new Set(allProducts(value?.operations).map(p => p.id));
   return value?.version === 1 && validDate(value.seedDate) && Array.isArray(value.lots) && value.lots.length > 0 && Array.isArray(value.events)
-    && value.lots.every(l => typeof l.id === 'string' && typeof l.code === 'string' && typeof l.supplier === 'string' && productById(l.productId) && placeById(l.placeId) && Number.isSafeInteger(l.qty) && l.qty >= 0 && Number.isSafeInteger(l.receivedQty) && l.receivedQty >= 0 && validDate(l.received) && ['消費期限','賞味期限','不明'].includes(l.expiryType) && (l.expiry === '' || validDate(l.expiry)))
-    && value.events.every(e => typeof e.id === 'string' && ['initial','in','out','correction'].includes(e.type) && productById(e.productId) && placeById(e.placeId) && value.lots.some(l => l.id === e.lotId) && Number.isSafeInteger(e.qty) && e.qty >= 0 && Number.isFinite(Date.parse(e.at)) && typeof e.actor === 'string' && typeof e.memo === 'string');
+    && value.lots.every(l => typeof l.id === 'string' && typeof l.code === 'string' && typeof l.supplier === 'string' && catalog.has(l.productId) && placeById(l.placeId) && Number.isSafeInteger(l.qty) && l.qty >= 0 && Number.isSafeInteger(l.receivedQty) && l.receivedQty >= 0 && validDate(l.received) && ['消費期限','賞味期限','不明'].includes(l.expiryType) && (l.expiry === '' || validDate(l.expiry)))
+    && value.events.every(e => typeof e.id === 'string' && ['initial','in','out','correction','process','recovery','processUndo'].includes(e.type) && catalog.has(e.productId) && placeById(e.placeId) && value.lots.some(l => l.id === e.lotId) && Number.isSafeInteger(e.qty) && e.qty >= 0 && Number.isFinite(Date.parse(e.at)) && typeof e.actor === 'string' && typeof e.memo === 'string')
+    && (value.fuguBatches === undefined || (Array.isArray(value.fuguBatches) && value.fuguBatches.every(b =>
+      b && typeof b.id === 'string' && ['whole','part'].includes(b.mode) && value.lots.some(l => l.id === b.sourceId) &&
+      Number.isFinite(Date.parse(b.at)) && typeof b.actor === 'string' && (!b.cancelled || (Number.isFinite(Date.parse(b.cancelled.at)) && typeof b.cancelled.reason === 'string')) &&
+      Number.isSafeInteger(b.gross) && b.gross > 0 && Number.isSafeInteger(b.recovered) && b.recovered >= 0 && b.difference === b.gross - b.recovered && b.difference >= 0 &&
+      Array.isArray(b.lines) && b.lines.length > 0 && b.lines.every(row => row && typeof row.name === 'string' && catalog.has(row.partId) && Number.isSafeInteger(row.weight) && row.weight >= 0 &&
+        (row.weight === 0 ? row.lotId === null : value.lots.some(l => l.id === row.lotId && l.productId === row.partId))))));
 }

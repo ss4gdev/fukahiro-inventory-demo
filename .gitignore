@@ -8,6 +8,8 @@ dist/*
 !dist/index.html
 !dist/app.js
 !dist/domain.mjs
+!dist/fugu-yield.mjs
+!dist/fugu-yield-ui.mjs
 !dist/operations.mjs
 !dist/operations-ui.mjs
 !dist/styles.css

@@ -113,3 +113,35 @@
 }
 .count-filter{display:flex;gap:8px;align-items:center;min-height:44px;color:var(--green)}.count-filter input{min-height:0;width:18px;height:18px;accent-color:var(--green)}
 .movement-preview{display:block;color:#425c4b}.movement-preview .review-target{color:#274c39}.movement-preview .review-scope{margin-top:4px}
+
+.inventory-tools,.yield-source{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.yield-tabs{margin-bottom:0}
+.yield-modes,.yield-layout{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.yield-modes button{padding:12px 16px;border:1px solid var(--line);border-radius:8px;text-align:left;background:#fff;line-height:1.5}
+.yield-modes button[aria-pressed=true]{background:#e9f2eb;border:2px solid var(--green);padding:11px 15px}
+.yield-modes small,.yield-values small{display:block;color:#52685a;font-size:13px}
+.yield-layout{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start}
+.yield-layout .field,.yield-layout fieldset,.yield-layout section{min-width:0}
+.yield-layout input,.yield-layout select{width:100%;max-width:100%;font-variant-numeric:tabular-nums}
+.yield-layout h2{margin:0 0 12px;font-size:18px}
+.yield-source{justify-content:space-between;margin:8px 0 16px;color:#465d50;font-size:13px}
+.yield-output{margin:12px 0;padding:10px 14px;border:1px solid var(--line);border-radius:8px}
+.yield-output legend{padding:0 5px;font-weight:650;overflow-wrap:anywhere}
+.yield-output summary,.yield-history summary{min-height:44px;align-content:center;cursor:pointer;color:var(--green);font-weight:600}
+.yield-reference{font-size:13px;color:#52685a}
+.yield-row-rate{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px;font-variant-numeric:tabular-nums}
+.yield-row-rate [data-line-rate]{font-weight:650;color:var(--green)}
+.yield-values{margin:10px 0;font-variant-numeric:tabular-nums}
+.yield-values>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.yield-values dt,.yield-values dd{margin:0;overflow-wrap:anywhere}.yield-values dd{text-align:right}
+.yield-history{border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}.yield-history p{font-size:14px}
+.yield-history>button,.yield-review button,.yield-balance{margin-top:12px}
+.yield-balance{font-weight:650;color:var(--green)}.yield-review .helper{margin-top:6px}
+@media(max-width:760px){
+  #page:has(.inventory-panel) .page-heading{flex-wrap:wrap}
+  .inventory-tools .button{min-height:44px;width:auto;padding:8px 12px}
+  .yield-modes,.yield-layout{grid-template-columns:minmax(0,1fr)}
+  .yield-modes{gap:6px}.yield-modes button{min-height:48px}
+  #yield-form input,#yield-form select{font-size:16px}
+  .yield-tabs{flex-wrap:wrap}.yield-tabs button{min-height:44px;padding:8px}
+}
