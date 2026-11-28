@@ -33,7 +33,9 @@ export function formatQty(base, product) { return new Intl.NumberFormat('ja-JP',
 export function toBase(raw, unit, product) {
   const value = String(raw ?? '').trim();
   if (!value) throw new Error('数量を入力してください。');
-  if (!/^(?:\d+)(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) <= 0) throw new Error('数量は0より大きい数値で入力してください。');
+  if (/^-\d/.test(value)) throw new Error('数量にマイナスは使えません。使用量も正の数で入力してください。');
+  if (!/^(?:\d+)(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value))) throw new Error('数量は0より大きい数値で入力してください。数字と小数点を使えます。');
+  if (Number(value) === 0) throw new Error('数量が0です。記録する数量を入力してください。');
   if (!(product.unit === 'kg' ? ['kg', 'g'] : [product.unit]).includes(unit)) throw new Error('この商品の単位を選んでください。');
   const decimal = value.split('.')[1] || '';
   if (decimal.length > (unit === 'kg' ? 3 : 0)) throw new Error(unit === 'kg' ? 'kgは小数第3位（1g）まで入力できます。' : `${unit}は整数で入力してください。`);
@@ -66,9 +68,23 @@ export function seed(day = today()) {
   events.push({ id: 'seed-out', type: 'out', lotId: lots[0].id, productId: 'fugu', placeId: 'a-chill', qty: 500, originalQty: 500, before: 4800, after: 4300, actor: roles.staff.name, role: 'staff', at: `${day}T09:00:00+09:00`, memo: '仕込みに使用（操作例）' });
   return { version: 1, seedDate: day, lots, events };
 }
+// Weekly counts are entered across all locations. Use the last recorded balance of each
+// lot at the same cut-off, never today's remaining stock for a historical comparison.
+export function saturdayBook(state, saturday, now = today()) {
+  if (!validDate(saturday) || saturday < state.seedDate || saturday >= now) return null;
+  const cutoff = Date.parse(offsetDate(saturday, 1) + 'T00:00:00+09:00');
+  const balances = new Map();
+  for (const event of state.events) {
+    if (Date.parse(event.at) < cutoff) balances.set(event.lotId, event);
+  }
+  const totals = new Map(products.map(p => [p.id, 0]));
+  for (const event of balances.values()) totals.set(event.productId, totals.get(event.productId) + event.after);
+  return totals;
+}
 export function total(state, productId, placeId) { return state.lots.filter(l => l.productId === productId && (!placeId || l.placeId === placeId)).reduce((s,l) => s+l.qty,0); }
 export function transact(state, input, role, now = new Date().toISOString()) {
   if (!roles[role]) throw new Error('デモの役割を選択してください。');
+  if (input.operationId && state.events.some(e=>e.id===input.operationId && e.type===input.type && e.role===role && e.productId===input.productId && e.placeId===input.placeId)) return state;
   const next = structuredClone(state);
   const product = productById(input.productId);
   if (!product || !placeById(input.placeId)) throw new Error('商品と保管場所を選択してください。');
@@ -92,11 +108,15 @@ export function transact(state, input, role, now = new Date().toISOString()) {
   }
   const before = lot.qty;
   lot.qty += input.type === 'in' ? qty : -qty;
-  next.events.push({ id: id(), type: input.type, lotId: lot.id, productId: product.id, placeId: lot.placeId, qty, originalQty: qty, before, after: lot.qty, actor: roles[role].name, role, at: now, memo });
+  next.events.push({ id: input.operationId || id(), type: input.type, lotId: lot.id, productId: product.id, placeId: lot.placeId, qty, originalQty: qty, before, after: lot.qty, actor: roles[role].name, role, at: now, memo });
   return next;
 }
-export function correct(state, eventId, raw, unit, reason, role, now = new Date().toISOString()) {
+export function correctionDelta(original, quantity) {
+  return (quantity - original.qty) * (original.type === 'in' ? 1 : -1);
+}
+export function correct(state, eventId, raw, unit, reason, role, now = new Date().toISOString(), operationId = '') {
   if (role !== 'manager') throw new Error('数量の訂正は、デモではマネージャーが行います。');
+  if (operationId && state.events.some(e=>e.id===operationId && e.type==='correction' && e.targetId===eventId)) return state;
   const next = structuredClone(state);
   const original = next.events.find(e => e.id === eventId && ['in','out'].includes(e.type));
   if (!original) throw new Error('訂正できる入出庫記録がありません。');
@@ -105,9 +125,9 @@ export function correct(state, eventId, raw, unit, reason, role, now = new Date(
   const note = cleanText(reason,'訂正理由',true);
   if (qty === original.qty) throw new Error('変更後の数量が同じです。異なる数量を入力してください。');
   const lot = next.lots.find(l => l.id === original.lotId);
-  const delta = (qty-original.qty) * (original.type === 'in' ? 1 : -1);
+  const delta = correctionDelta(original, qty);
   if (lot.qty + delta < 0) throw new Error('訂正するとロットの残量がマイナスになります。入力数量と、その後の使用記録を確認してください。');
-  next.events.push({ id: id(), type: 'correction', targetId: original.id, lotId: lot.id, productId: product.id, placeId: lot.placeId, qty: Math.abs(delta), delta, fromQty: original.qty, toQty: qty, before: lot.qty, after: lot.qty+delta, actor: roles.manager.name, role, at: now, memo: note });
+  next.events.push({ id: operationId || id(), type: 'correction', targetId: original.id, lotId: lot.id, productId: product.id, placeId: lot.placeId, qty: Math.abs(delta), delta, fromQty: original.qty, toQty: qty, before: lot.qty, after: lot.qty+delta, actor: roles.manager.name, role, at: now, memo: note });
   lot.qty += delta;
   if (original.type === 'in') lot.receivedQty += delta;
   original.qty = qty;

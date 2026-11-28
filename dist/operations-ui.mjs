@@ -1,4 +1,4 @@
-import { today, validDate, offsetDate, products, places } from './domain.mjs';
+import { today, validDate, offsetDate, products, places, saturdayBook, formatQty } from './domain.mjs';
 import { positions, references, firstStaff, weekOf, lastWeek, rollingHours, rollingLimit, hoursText, savePerson, saveSlot, recordActual, saveWish, closeDay, saveWeek, weekTotals, saveRecipe, baseUnits } from './operations.mjs';
 
 const freshView = () => ({ shiftWeek:weekOf(today()), costWeek:lastWeek(today()), shiftTab:'schedule', costTab:'report', slotFilter:'open', focus:'', businessDate:today(), site:places[0].site });
@@ -209,14 +209,48 @@ export function renderOperations({ page, tab, role, state, commit, render, openD
   }
   function editWeek() {
     writable();
-    const r = ops.weeks[week], previous = ops.weeks[offsetDate(week,-7)];
-    dialog('週次金額と土曜の棚卸',note(shortDate(week)+' 〜 '+shortDate(end)) +
+    const r=ops.weeks[week], previous=ops.weeks[offsetDate(week,-7)];
+    const book=saturdayBook(state,end);
+    const form=dialog('週次金額と土曜の棚卸',note(shortDate(week)+' 〜 '+shortDate(end)+'　全拠点合計') +
       field('revenue','週の売上合計（円）',r?.revenue,moneyInput) + field('purchases','週の仕入合計（円）',r?.purchases,moneyInput) +
-      field('opening','期首在庫額（円）',r?.opening ?? previous?.closing,moneyInput) + '<h3>土曜終了時の全拠点の在庫</h3>' +
-      products.map(p => {
-        const line = r?.items.find(i => i.product === p.id);
-        return `<fieldset class="op-ingredient"><legend>${e(p.name)}</legend><div class="field-grid">${field('qty-'+p.id,'数量（'+p.unit+'）',line?.qty,`type="number" min="0" step="${p.unit === 'kg' ? '0.001' : '1'}" required`)}${field('price-'+p.id,'単価（円 / '+p.unit+'）',line?.price ?? ops.prices[p.id],moneyInput)}</div></fieldset>`;
-      }).join(''),'週次金額を保存', data => commit(next => saveWeek(next.operations,week,data)));
+      field('opening','期首在庫額（円）',r?.opening ?? previous?.closing,moneyInput) +
+      '<h3>土曜終了時の実測</h3>'+note('在庫がない品目は0を入力してください。空欄は未計数です。')+
+      note(book ? '帳簿は土曜終了時までに記録された全拠点・全ロットの合計です。' : '対象の土曜終了時点の帳簿を比較できる記録がありません。実測のみ入力できます。')+
+      (book ? '<label class="count-filter"><input type="checkbox" data-only-differences> 差異のある品目だけ表示</label>' : '')+
+      products.map(p=>{
+        const line=r?.items.find(i=>i.product===p.id);
+        return `<fieldset class="op-ingredient"><legend>${e(p.name)}</legend><div class="field-grid">${field('qty-'+p.id,'実測数量（'+p.unit+'）',line?.qty,`type="number" min="0" max="1000000" step="${p.unit==='kg'?'0.001':'1'}" required`)}${field('price-'+p.id,'単価（円 / '+p.unit+'）',line?.price ?? ops.prices[p.id],moneyInput)}</div><p class="stock-valuation" data-item-value="${p.id}"></p></fieldset>`;
+      }).join('')+'<div class="op-context" data-count-summary role="status"></div>'+note('保存すると週次原価率に反映されます。ロット別の在庫数量は変更されません。'),
+      '週次金額を保存', data=>commit(next=>saveWeek(next.operations,week,data)));
+    const preview=()=>{
+      let uncounted=0, invalid=0, differences=0, value=0;
+      for(const p of products) {
+        const qty=form.elements['qty-'+p.id], price=form.elements['price-'+p.id];
+        const item=form.querySelector(`[data-item-value="${p.id}"]`);
+        if(qty.validity.badInput || price.validity.badInput) {invalid++;item.textContent='数量・単価を確認';}
+        else if(qty.value==='') {uncounted++;item.textContent='未計数';}
+        else if(!qty.validity.valid || !price.validity.valid) {invalid++;item.textContent='数量・単価を確認';}
+        else {const amount=qty.valueAsNumber*price.valueAsNumber;value+=amount;item.textContent='計数済み · '+yen(amount);}
+        if(book) {
+          let mismatch=false;
+          const expected=book.get(p.id);
+          item.textContent+='　帳簿 '+formatQty(expected,p)+' '+p.unit;
+          if(qty.value!=='' && qty.validity.valid) {
+            const diff=Math.round(qty.valueAsNumber*(p.unit==='kg'?1000:1))-expected;
+            mismatch=diff!==0;
+            if(mismatch) differences++;
+            const sign=diff<0?'−':diff>0?'＋':'';
+            item.textContent+='　差 '+sign+formatQty(Math.abs(diff),p)+' '+p.unit+'（'+(diff<0?'不足':diff>0?'超過':'一致')+'）';
+          }
+          const row=item.closest('fieldset');
+          row.hidden=form.querySelector('[data-only-differences]').checked && !mismatch && !row.contains(document.activeElement);
+        }
+      }
+      form.querySelector('[data-count-summary]').textContent=`未計数 ${uncounted}品目　入力要確認 ${invalid}品目　${book?'差異 '+differences+'品目　':''}${uncounted || invalid?'入力済みの小計':'期末在庫額'} ${yen(value)}`;
+    };
+    form.oninput=event=>{if(event.target.name)form.dataset.dirty='yes';preview();};
+    form.addEventListener('invalid',()=>{const check=form.querySelector('[data-only-differences]');if(check?.checked){check.checked=false;preview();}},true);
+    preview();
   }
   function daily() {
     const entry = ops.closes.find(c => c.date === view.businessDate && c.site === view.site);
